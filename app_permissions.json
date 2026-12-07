@@ -1,10 +1,16 @@
 {
-  "packageName": "com.appforge.app",
+  "packageName": "com.appforge.myapp",
   "permissions": [
     "android.permission.INTERNET",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.VIBRATE",
-    "android.permission.RECEIVE_BOOT_COMPLETED"
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_EXACT_ALARM",
+    "android.permission.ACTIVITY_RECOGNITION",
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION"
   ],
-  "androidManifestPreview": "<uses-permission android:name=\"android.permission.INTERNET\" \/>\n<uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" \/>\n<uses-permission android:name=\"android.permission.VIBRATE\" \/>\n<uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" \/>"
+  "androidManifestPreview": "<uses-permission android:name=\"android.permission.INTERNET\" \/>\n<uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" \/>\n<uses-permission android:name=\"android.permission.VIBRATE\" \/>\n<uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" \/>\n<uses-permission android:name=\"android.permission.SCHEDULE_EXACT_ALARM\" \/>\n<uses-permission android:name=\"android.permission.USE_EXACT_ALARM\" \/>\n<uses-permission android:name=\"android.permission.ACTIVITY_RECOGNITION\" \/>\n<uses-permission android:name=\"android.permission.CAMERA\" \/>\n<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\" \/>\n<uses-permission android:name=\"android.permission.ACCESS_COARSE_LOCATION\" \/>"
 }
