@@ -1,0 +1,520 @@
+name: AppForge Flutter Release APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  build-apk-release:
+    runs-on: ubuntu-latest
+    env:
+      GRADLE_OPTS: "-Xmx4096m -Dfile.encoding=UTF-8"
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter Stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Verify & Bootstrap Flutter Android Platform
+        run: |
+          set -e
+          mkdir -p /tmp/af_backup
+          cp -r lib /tmp/af_backup/ 2>/dev/null || true
+          cp -r assets /tmp/af_backup/ 2>/dev/null || true
+          cp pubspec.yaml /tmp/af_backup/pubspec.yaml 2>/dev/null || true
+          cp app_permissions.json /tmp/af_backup/app_permissions.json 2>/dev/null || true
+          cp app_branding.json /tmp/af_backup/app_branding.json 2>/dev/null || true
+          cp android/app/src/main/AndroidManifest.xml /tmp/af_backup/AndroidManifest.xml 2>/dev/null || true
+          PKG_NAME=$(python3 -c '
+          import os, re
+          reserved = {"abstract","as","assert","async","await","base","break","case","catch","class","const","continue","covariant","default","deferred","do","dynamic","else","enum","export","extends","extension","external","factory","false","final","finally","for","function","get","hide","if","implements","import","in","interface","is","late","library","mixin","new","null","of","on","operator","part","required","rethrow","return","sealed","set","show","static","super","switch","sync","this","throw","true","try","typedef","var","void","when","while","with","yield","test"}
+          pkg = "myapp"
+          if os.path.exists("pubspec.yaml"):
+              with open("pubspec.yaml", "r", encoding="utf-8", errors="ignore") as f:
+                  for line in f:
+                      m = re.match(r"^name:\s*([a-zA-Z0-9_-]+)", line.strip())
+                      if m:
+                          cand = re.sub(r"[^a-z0-9_]", "_", m.group(1).lower()).strip("_")
+                          cand = re.sub(r"_+", "_", cand)
+                          if cand and cand[0].isalpha() and cand not in reserved:
+                              pkg = cand
+                          break
+          print(pkg)
+          ' 2>/dev/null || echo "myapp")
+          if [ -z "$PKG_NAME" ]; then PKG_NAME="myapp"; fi
+          export PKG_NAME
+          export APP_LABEL="لياقة وصحة"
+          rm -rf android test ios web linux macos windows pubspec.yaml pubspec.lock
+          flutter create --platforms=android --project-name "$PKG_NAME" --org com.appforge .
+          cp pubspec.yaml /tmp/af_clean_pubspec.yaml
+          rm -rf test
+          if [ -d /tmp/af_backup/lib ] && [ "$(ls -A /tmp/af_backup/lib 2>/dev/null)" ]; then
+            rm -rf lib
+            mkdir -p lib
+            cp -r /tmp/af_backup/lib/* lib/
+          fi
+          if [ -d /tmp/af_backup/assets ]; then
+            rm -rf assets
+            cp -r /tmp/af_backup/assets assets
+          fi
+          if [ -f /tmp/af_backup/pubspec.yaml ]; then
+            cp /tmp/af_backup/pubspec.yaml pubspec.yaml
+          fi
+          if [ -f /tmp/af_backup/app_permissions.json ]; then
+            cp /tmp/af_backup/app_permissions.json app_permissions.json
+          fi
+          if [ -f /tmp/af_backup/app_branding.json ]; then
+            cp /tmp/af_backup/app_branding.json app_branding.json
+          fi
+          python3 - << 'PYEOF'
+          import base64, glob, json, os, re, shutil
+          
+          pkg = os.environ.get("PKG_NAME", "myapp")
+          app_label = os.environ.get("APP_LABEL", "لياقة وصحة")
+          
+          # 1. Decode all Base64-stored binary assets (assets/**/*.b64 -> assets/**/*)
+          decoded_asset_dirs = set()
+          if os.path.isdir("assets"):
+              for b64_path in glob.glob("assets/**/*.b64", recursive=True):
+                  try:
+                      with open(b64_path, "r", encoding="utf-8", errors="ignore") as bf:
+                          raw_b64 = bf.read().strip()
+                      if "," in raw_b64 and raw_b64.startswith("data:"):
+                          raw_b64 = raw_b64.split(",", 1)[1]
+                      binary = base64.b64decode(raw_b64)
+                      out_path = b64_path[:-4]
+                      os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+                      with open(out_path, "wb") as of:
+                          of.write(binary)
+                      os.remove(b64_path)
+                      rel_dir = os.path.dirname(out_path).replace("\\", "/")
+                      if rel_dir and not rel_dir.endswith("/"):
+                          rel_dir += "/"
+                      if rel_dir:
+                          decoded_asset_dirs.add(rel_dir)
+                  except Exception as ex:
+                      print(f"Warning: failed decoding asset {b64_path}: {ex}")
+              for root_dir, _, files_in_dir in os.walk("assets"):
+                  if any(not fn.endswith(".b64") for fn in files_in_dir):
+                      rel_dir = root_dir.replace("\\", "/")
+                      if not rel_dir.endswith("/"):
+                          rel_dir += "/"
+                      decoded_asset_dirs.add(rel_dir)
+          
+          # 2. Apply Custom App Icon (assets/app_icon.png) to all Android mipmap densities
+          custom_icon_path = None
+          for cand in ("assets/app_icon.png", "assets/app_icon.jpg", "assets/app_icon.jpeg"):
+              if os.path.isfile(cand) and os.path.getsize(cand) > 64:
+                  custom_icon_path = cand
+                  break
+          
+          if custom_icon_path:
+              res_root = "android/app/src/main/res"
+              anydpi = os.path.join(res_root, "mipmap-anydpi-v26")
+              if os.path.isdir(anydpi):
+                  shutil.rmtree(anydpi, ignore_errors=True)
+              mipmap_sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              pil_img = None
+              try:
+                  from PIL import Image
+                  pil_img = Image.open(custom_icon_path).convert("RGBA")
+              except Exception:
+                  pil_img = None
+              for bucket, px in mipmap_sizes.items():
+                  bdir = os.path.join(res_root, bucket)
+                  os.makedirs(bdir, exist_ok=True)
+                  for fname in ("ic_launcher.png", "ic_launcher_round.png"):
+                      dest = os.path.join(bdir, fname)
+                      if pil_img is not None:
+                          pil_img.resize((px, px)).save(dest, "PNG")
+                      else:
+                          shutil.copyfile(custom_icon_path, dest)
+              print(f"Applied custom Android launcher icon from {custom_icon_path}")
+          
+          # 3. Apply Custom Splash Screen from app_branding.json
+          if os.path.isfile("app_branding.json"):
+              try:
+                  with open("app_branding.json", "r", encoding="utf-8", errors="ignore") as bf:
+                      branding = json.load(bf)
+                  if isinstance(branding, dict) and branding.get("splashEnabled", True):
+                      hex_color = str(branding.get("splashColorHex", "#0F172A")).strip()
+                      if not re.match(r"^#[0-9A-Fa-f]{6}$", hex_color):
+                          hex_color = "#0F172A"
+                      res_root = "android/app/src/main/res"
+                      values_dir = os.path.join(res_root, "values")
+                      os.makedirs(values_dir, exist_ok=True)
+                      with open(os.path.join(values_dir, "appforge_colors.xml"), "w", encoding="utf-8") as cf:
+                          cf.write(f'<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="appforge_splash_bg">{hex_color}</color>\n</resources>\n')
+                      has_splash_logo = False
+                      if custom_icon_path:
+                          draw_dir = os.path.join(res_root, "drawable")
+                          os.makedirs(draw_dir, exist_ok=True)
+                          shutil.copyfile(custom_icon_path, os.path.join(draw_dir, "appforge_splash_logo.png"))
+                          has_splash_logo = True
+                      logo_item = '    <item>\n        <bitmap android:gravity="center" android:src="@drawable/appforge_splash_logo" />\n    </item>\n' if has_splash_logo else ""
+                      launch_xml = (
+                          '<?xml version="1.0" encoding="utf-8"?>\n'
+                          '<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                          '    <item android:drawable="@color/appforge_splash_bg" />\n'
+                          f'{logo_item}'
+                          '</layer-list>\n'
+                      )
+                      for dname in ("drawable", "drawable-v21"):
+                          dpath = os.path.join(res_root, dname)
+                          os.makedirs(dpath, exist_ok=True)
+                          with open(os.path.join(dpath, "launch_background.xml"), "w", encoding="utf-8") as lf:
+                              lf.write(launch_xml)
+                      print(f"Applied custom Android Splash Screen ({hex_color})")
+              except Exception as ex:
+                  print(f"Warning: failed applying splash branding: {ex}")
+          
+          # 4. Normalize package imports & auto-detect external packages
+          flutter_core = {
+              "material", "cupertino", "services", "widgets", "foundation",
+              "rendering", "painting", "gestures", "animation", "scheduler",
+              "physics", "semantics"
+          }
+          sdk_pkgs = {"flutter", "flutter_test", "flutter_localizations", "flutter_web_plugins"}
+          
+          detected_external_pkgs = set()
+          needs_localizations = False
+          for p in glob.glob("lib/**/*.dart", recursive=True):
+              with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                  c = f.read()
+              def repl(m):
+                  mod, rel = m.group(1), m.group(2)
+                  stem = rel[:-5] if rel.endswith(".dart") else rel
+                  if stem in flutter_core:
+                      return f"package:flutter/{rel}"
+                  if mod != "flutter" and os.path.exists(os.path.join("lib", rel)):
+                      return f"package:{pkg}/{rel}"
+                  return m.group(0)
+              nc = re.sub(r"package:([a-zA-Z0-9_]+)/([a-zA-Z0-9_/.]+\.dart)", repl, c)
+              if nc != c:
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(nc)
+                  c = nc
+              for m in re.finditer(r"import\s+['\"]package:([a-zA-Z0-9_]+)/", c):
+                  imp_pkg = m.group(1)
+                  if imp_pkg == "flutter_localizations":
+                      needs_localizations = True
+                  elif imp_pkg not in sdk_pkgs and imp_pkg != pkg:
+                      detected_external_pkgs.add(imp_pkg)
+          
+          # 5. Repair pubspec.yaml & ensure declared assets match real disk directories
+          if os.path.exists("pubspec.yaml"):
+              with open("pubspec.yaml", "r", encoding="utf-8", errors="ignore") as f:
+                  pub = f.read()
+              pub = re.sub(r"^name:\s*.*$", f"name: {pkg}", pub, count=1, flags=re.M)
+              if "dependencies:" not in pub:
+                  pub += "\ndependencies:\n  flutter:\n    sdk: flutter\n"
+              if needs_localizations and "flutter_localizations:" not in pub:
+                  pub = re.sub(
+                      r"(dependencies:\s*\n)",
+                      r"\1  flutter_localizations:\n    sdk: flutter\n",
+                      pub,
+                      count=1
+                  )
+              for ext_pkg in sorted(detected_external_pkgs):
+                  if not re.search(rf"^\s+{re.escape(ext_pkg)}\s*:", pub, flags=re.M):
+                      pub = re.sub(
+                          r"(dependencies:\s*\n)",
+                          rf"\1  {ext_pkg}: any\n",
+                          pub,
+                          count=1
+                      )
+              # Ensure any asset directory referenced in pubspec.yaml exists on disk so flutter build never fails
+              for am in re.findall(r"^\s+-\s+([^\s#]+)", pub, flags=re.M):
+                  clean_a = am.strip("'\"")
+                  if clean_a.startswith("assets/"):
+                      if clean_a.endswith("/"):
+                          os.makedirs(clean_a, exist_ok=True)
+                      elif not os.path.exists(clean_a):
+                          os.makedirs(os.path.dirname(clean_a) or "assets", exist_ok=True)
+              if "flutter:" not in pub:
+                  pub += "\nflutter:\n  uses-material-design: true\n"
+              elif "uses-material-design" not in pub:
+                  pub = re.sub(r"(^flutter:\s*\n)", r"\1  uses-material-design: true\n", pub, count=1, flags=re.M)
+              if decoded_asset_dirs:
+                  missing_dirs = [d for d in sorted(decoded_asset_dirs) if d not in pub]
+                  if missing_dirs:
+                      if re.search(r"^\s+assets:\s*$", pub, flags=re.M):
+                          insert_block = "".join(f"    - {d}\n" for d in missing_dirs)
+                          pub = re.sub(r"(^\s+assets:\s*\n)", rf"\1{insert_block}", pub, count=1, flags=re.M)
+                      else:
+                          asset_block = "  assets:\n" + "".join(f"    - {d}\n" for d in missing_dirs)
+                          pub = re.sub(r"(^\s+uses-material-design:\s*true\s*\n)", rf"\1{asset_block}", pub, count=1, flags=re.M)
+              with open("pubspec.yaml", "w", encoding="utf-8") as f:
+                  f.write(pub)
+          
+          # 6. Collect & inject AndroidManifest.xml permissions + App Label
+          perms = ["android.permission.INTERNET"]
+          if os.path.exists("app_permissions.json"):
+              try:
+                  with open("app_permissions.json", "r", encoding="utf-8", errors="ignore") as pf:
+                      pdata = json.load(pf)
+                      raw_list = pdata.get("permissions", []) if isinstance(pdata, dict) else (pdata if isinstance(pdata, list) else [])
+                      for item in raw_list:
+                          s = str(item).strip()
+                          if s:
+                              full = s if "." in s else f"android.permission.{s.upper()}"
+                              if full not in perms:
+                                  perms.append(full)
+              except Exception:
+                  pass
+          if os.path.exists("/tmp/af_backup/AndroidManifest.xml"):
+              try:
+                  with open("/tmp/af_backup/AndroidManifest.xml", "r", encoding="utf-8", errors="ignore") as bm:
+                      for m in re.findall(r"android\.permission\.[A-Z0-9_]+", bm.read()):
+                          if m not in perms:
+                              perms.append(m)
+              except Exception:
+                  pass
+          
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8", errors="ignore") as mf:
+                  mxml = mf.read()
+              mxml = re.sub(r'android:label="[^"]*"', f'android:label="{app_label}"', mxml, count=1)
+              tags = []
+              for perm in perms:
+                  if perm not in mxml:
+                      tags.append(f'    <uses-permission android:name="{perm}" />')
+              if tags and "<application" in mxml:
+                  mxml = mxml.replace("<application", "\n".join(tags) + "\n    <application", 1)
+              with open(manifest_path, "w", encoding="utf-8") as mf:
+                  mf.write(mxml)
+          
+          # 7. Wire PURE Android Framework runtime permissions into MainActivity.kt (ZERO androidx imports!)
+          dangerous_catalog = {
+              "android.permission.CAMERA",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.ACCESS_FINE_LOCATION",
+              "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.READ_CONTACTS",
+              "android.permission.WRITE_CONTACTS",
+              "android.permission.CALL_PHONE",
+              "android.permission.READ_CALENDAR",
+              "android.permission.WRITE_CALENDAR",
+              "android.permission.BODY_SENSORS",
+              "android.permission.ACTIVITY_RECOGNITION",
+              "android.permission.BLUETOOTH_CONNECT",
+              "android.permission.BLUETOOTH_SCAN",
+              "android.permission.READ_MEDIA_IMAGES",
+              "android.permission.READ_MEDIA_VIDEO",
+              "android.permission.READ_MEDIA_AUDIO",
+          }
+          runtime_perms = [p for p in perms if p in dangerous_catalog]
+          main_activities = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
+          for ma_path in main_activities:
+              with open(ma_path, "r", encoding="utf-8", errors="ignore") as f:
+                  orig = f.read()
+              pkg_match = re.search(r"^package\s+([a-zA-Z0-9_.]+)", orig, flags=re.M)
+              kt_pkg = pkg_match.group(1) if pkg_match else "com.appforge." + pkg
+              perm_array_literal = ", ".join(f'"{p}"' for p in runtime_perms)
+              ma_code = f'''package {kt_pkg}
+          
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.os.Bundle
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          
+          class MainActivity : FlutterActivity() {{
+              private val declaredRuntimePermissions = arrayOf({perm_array_literal})
+          
+              override fun onCreate(savedInstanceState: Bundle?) {{
+                  super.onCreate(savedInstanceState)
+                  if (declaredRuntimePermissions.isNotEmpty()) {{
+                      requestDeclaredRuntimePermissions(declaredRuntimePermissions.toList())
+                  }}
+              }}
+          
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "appforge/permissions")
+                      .setMethodCallHandler {{ call, result ->
+                          when (call.method) {{
+                              "requestAll" -> {{
+                                  requestDeclaredRuntimePermissions(declaredRuntimePermissions.toList())
+                                  result.success(true)
+                              }}
+                              "checkAll" -> {{
+                                  val status = declaredRuntimePermissions.associateWith {{ perm ->
+                                      isPermissionGranted(perm)
+                                  }}
+                                  result.success(status)
+                              }}
+                              else -> result.notImplemented()
+                          }}
+                      }}
+              }}
+          
+              private fun isPermissionGranted(perm: String): Boolean {{
+                  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                      checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+                  }} else {{
+                      true
+                  }}
+              }}
+          
+              private fun requestDeclaredRuntimePermissions(perms: List<String>) {{
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+                  val applicable = perms.filter {{ perm ->
+                      when (perm) {{
+                          "android.permission.POST_NOTIFICATIONS",
+                          "android.permission.READ_MEDIA_IMAGES",
+                          "android.permission.READ_MEDIA_VIDEO",
+                          "android.permission.READ_MEDIA_AUDIO" -> Build.VERSION.SDK_INT >= 33
+                          "android.permission.BLUETOOTH_CONNECT",
+                          "android.permission.BLUETOOTH_SCAN" -> Build.VERSION.SDK_INT >= 31
+                          "android.permission.ACTIVITY_RECOGNITION" -> Build.VERSION.SDK_INT >= 29
+                          else -> true
+                      }}
+                  }}
+                  val missing = applicable.filter {{ !isPermissionGranted(it) }}
+                  if (missing.isNotEmpty()) {{
+                      requestPermissions(missing.toTypedArray(), 9001)
+                  }}
+              }}
+          }}
+          '''
+              with open(ma_path, "w", encoding="utf-8") as f:
+                  f.write(ma_code)
+          
+          # Safe proguard rules (keeps Flutter & plugins intact without touching Gradle DSL)
+          with open("android/app/proguard-rules.pro", "w", encoding="utf-8") as pg:
+              pg.write("-keep class io.flutter.** { *; }\n-keep class io.flutter.plugins.** { *; }\n-dontwarn **\n")
+          PYEOF
+          if ! flutter pub get; then
+            echo "pubspec.yaml failed resolution — rebuilding clean pubspec while preserving detected Dart packages and assets..." 
+            python3 - << 'PYPUB'
+          import glob, os, re
+          pkg = os.environ.get("PKG_NAME", "myapp")
+          sdk_pkgs = {"flutter", "flutter_test", "flutter_localizations", "flutter_web_plugins"}
+          ext = set()
+          needs_loc = False
+          for p in glob.glob("lib/**/*.dart", recursive=True):
+              with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                  c = f.read()
+              for m in re.finditer(r"import\s+['\"]package:([a-zA-Z0-9_]+)/", c):
+                  ip = m.group(1)
+                  if ip == "flutter_localizations":
+                      needs_loc = True
+                  elif ip not in sdk_pkgs and ip != pkg:
+                      ext.add(ip)
+          asset_dirs = []
+          if os.path.isdir("assets"):
+              for root_dir, _, fns in os.walk("assets"):
+                  if fns:
+                      rel = root_dir.replace("\\", "/")
+                      if not rel.endswith("/"):
+                          rel += "/"
+                      asset_dirs.append(rel)
+          lines = [
+              f"name: {pkg}",
+              "description: AppForge Studio Flutter Application",
+              "publish_to: 'none'",
+              "version: 1.0.0+1",
+              "environment:",
+              "  sdk: '>=3.3.0 <4.0.0'",
+              "dependencies:",
+              "  flutter:",
+              "    sdk: flutter",
+          ]
+          if needs_loc:
+              lines.append("  flutter_localizations:")
+              lines.append("    sdk: flutter")
+          for e in sorted(ext):
+              lines.append(f"  {e}: any")
+          lines.append("flutter:")
+          lines.append("  uses-material-design: true")
+          if asset_dirs:
+              lines.append("  assets:")
+              for ad in sorted(set(asset_dirs)):
+                  lines.append(f"    - {ad}")
+          with open("pubspec.yaml", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PYPUB
+            flutter pub get
+          fi
+
+      - name: Build Compact Optimized Release APK (arm64)
+        run: |
+          set -o pipefail
+          if ! flutter build apk --release --target-platform android-arm64 --obfuscate --split-debug-info=build/debug-info 2>&1 | tee /tmp/af_build.log; then
+            echo "Applying non-destructive Flutter SDK API compatibility fix and retrying..." 
+          python3 - << 'PYFIX'
+          import glob, os
+          
+          log_txt = ""
+          if os.path.exists("/tmp/af_build.log"):
+              with open("/tmp/af_build.log", "r", encoding="utf-8", errors="ignore") as lf:
+                  log_txt = lf.read()
+          
+          replacements = []
+          if "CardThemeData" in log_txt and "CardTheme" in log_txt:
+              if "can't be assigned to the parameter type 'CardThemeData?'" in log_txt:
+                  replacements.append(("CardTheme(", "CardThemeData("))
+              elif "can't be assigned to the parameter type 'CardTheme?'" in log_txt or "Isn't defined" in log_txt:
+                  replacements.append(("CardThemeData(", "CardTheme("))
+          if "DialogThemeData" in log_txt and "DialogTheme" in log_txt:
+              if "can't be assigned to the parameter type 'DialogThemeData?'" in log_txt:
+                  replacements.append(("DialogTheme(", "DialogThemeData("))
+              else:
+                  replacements.append(("DialogThemeData(", "DialogTheme("))
+          if "TabBarThemeData" in log_txt and "TabBarTheme" in log_txt:
+              if "can't be assigned to the parameter type 'TabBarThemeData?'" in log_txt:
+                  replacements.append(("TabBarTheme(", "TabBarThemeData("))
+              else:
+                  replacements.append(("TabBarThemeData(", "TabBarTheme("))
+          
+          for p in glob.glob("lib/**/*.dart", recursive=True):
+              with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                  c = f.read()
+              nc = c
+              for old, new in replacements:
+                  nc = nc.replace(old, new)
+              if nc != c:
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(nc)
+          PYFIX
+            if ! flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons 2>&1 | tee /tmp/af_build_retry.log; then
+              echo "=== APPFORGE COMPILER ERROR SUMMARY ===" 
+              tail -n 90 /tmp/af_build_retry.log || true
+              exit 1
+            fi
+          fi
+          APK_FILE="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK_FILE"
+          APK_SIZE=$(wc -c < "$APK_FILE" | tr -d ' ')
+          echo "Verified Compact Android Release APK: $APK_FILE ($APK_SIZE bytes)"
+          if [ "$APK_SIZE" -lt 1000000 ]; then
+            echo "Error: APK binary size ($APK_SIZE bytes) is below 1 MB!"
+            exit 1
+          fi
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: myapp-release-apk-v1.0.0
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
