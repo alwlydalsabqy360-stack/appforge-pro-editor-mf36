@@ -39,16 +39,16 @@ class _HomeScreenState extends State<HomeScreen> {
               child: const Icon(Icons.bolt, color: Color(0xFF10B981), size: 24),
             ),
             const SizedBox(width: 12),
-            const Column(
+            Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'لياقة وصحة',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20, color: Colors.white),
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20, color: Colors.white),
                 ),
                 Text(
-                  'مرحباً بك، كابتن أحمد 👋',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                  'مرحباً بك، ${appState.userName} 👋',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                 ),
               ],
             ),
@@ -252,7 +252,7 @@ class _HomeScreenState extends State<HomeScreen> {
           scrollDirection: Axis.horizontal,
           child: Row(
             children: ['الكل', 'قوة', 'كارديو', 'مرونة'].map((cat) {
-              final isSelected = state.selectedDay == cat;
+              final isSelected = state.selectedCategory == cat;
               return Padding(
                 padding: const EdgeInsets.only(left: 8),
                 child: ChoiceChip(
@@ -262,7 +262,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   backgroundColor: const Color(0xFF1E293B),
                   labelStyle: TextStyle(color: isSelected ? Colors.white : const Color(0xFF94A3B8)),
                   onSelected: (_) {
-                    setState(() => state.selectedDay = cat);
+                    state.setSelectedCategory(cat);
                   },
                 ),
               );
@@ -271,7 +271,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(height: 16),
         ...state.exercises
-            .where((ex) => state.selectedDay == 'الكل' || ex['category'] == state.selectedDay)
+            .where((ex) => state.selectedCategory == 'الكل' || ex['category'] == state.selectedCategory)
             .map((ex) => ExerciseCard(
                   exercise: ex,
                   onToggle: () => state.toggleExercise(ex['id']),
