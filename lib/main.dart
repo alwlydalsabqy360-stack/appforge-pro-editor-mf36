@@ -87,6 +87,20 @@ class FitnessAppStateData extends State<FitnessAppState> {
 
   // Workouts State
   String selectedCategory = 'الكل';
+  
+  String get selectedDay => selectedCategory;
+  set selectedDay(String val) {
+    setState(() {
+      selectedCategory = val;
+    });
+  }
+
+  void setSelectedCategory(String cat) {
+    setState(() {
+      selectedCategory = cat;
+    });
+  }
+
   List<Map<String, dynamic>> exercises = [
     {
       'id': 'e1',
@@ -323,7 +337,7 @@ class FitnessApp extends StatelessWidget {
             onSurface: Color(0xFFF8FAFC),
           ),
           fontFamily: 'Roboto',
-          cardTheme: const CardThemeData(
+          cardTheme: const CardTheme(
             color: Color(0xFF1E293B),
             elevation: 0,
             margin: EdgeInsets.zero,
@@ -331,7 +345,7 @@ class FitnessApp extends StatelessWidget {
               borderRadius: BorderRadius.all(Radius.circular(20)),
             ),
           ),
-          dialogTheme: const DialogThemeData(
+          dialogTheme: const DialogTheme(
             backgroundColor: Color(0xFF1E293B),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.all(Radius.circular(24)),
